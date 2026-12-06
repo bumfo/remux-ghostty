@@ -1136,6 +1136,11 @@ typedef enum {
 //-------------------------------------------------------------------
 // Published API
 
+// Register before initialization. The callback borrows a CTFont and returns a retained
+// CTFont, or NULL to continue native lookup. Presentation is 0 (auto), 1 (text), 2 (emoji).
+typedef void* (*ghostty_remux_cell_font_fn)(void*, uint32_t, uint8_t, bool);
+GHOSTTY_API void ghostty_remux_set_cell_font(ghostty_remux_cell_font_fn);
+
 GHOSTTY_API int ghostty_init(uintptr_t, char**);
 GHOSTTY_API void ghostty_cli_try_action(void);
 GHOSTTY_API ghostty_info_s ghostty_info(void);

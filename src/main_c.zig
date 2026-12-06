@@ -115,6 +115,10 @@ pub const String = extern struct {
     }
 };
 
+pub export fn ghostty_remux_set_cell_font(callback: @TypeOf(@import("remux/CellFont.zig").callback)) void {
+    @import("remux/CellFont.zig").callback = callback;
+}
+
 /// Initialize ghostty global state.
 pub export fn ghostty_init(argc: usize, argv: [*][*:0]u8) c_int {
     assert(builtin.link_libc);

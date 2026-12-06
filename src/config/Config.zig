@@ -316,6 +316,9 @@ language: ?[:0]const u8 = null,
 /// i.e. new windows, tabs, etc.
 @"font-codepoint-map": RepeatableCodepointMap = .{},
 
+/// Enable the embedding app’s optional symbol fallback. Unset uses native Ghostty lookup.
+@"remux-symbol-fallback": ?bool = null,
+
 /// Map specific Unicode codepoints to replacement values when copying text
 /// to clipboard.
 ///

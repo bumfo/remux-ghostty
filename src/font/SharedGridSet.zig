@@ -146,6 +146,7 @@ pub fn ref(
             .styles = styles,
             .discover = try self.discover(),
             .codepoint_map = key.codepoint_map,
+            .cell_font = .{ .policy = key.symbol_fallback },
         };
     });
     errdefer grid.deinit(self.alloc);
@@ -489,6 +490,7 @@ pub const DerivedConfig = struct {
     @"font-variation-italic": configpkg.RepeatableFontVariation,
     @"font-variation-bold-italic": configpkg.RepeatableFontVariation,
     @"font-codepoint-map": configpkg.RepeatableCodepointMap,
+    @"remux-symbol-fallback": ?bool,
     @"font-synthetic-style": configpkg.FontSyntheticStyle,
     @"adjust-cell-width": ?Metrics.Modifier,
     @"adjust-cell-height": ?Metrics.Modifier,
@@ -529,6 +531,7 @@ pub const DerivedConfig = struct {
             .@"font-variation-italic" = try config.@"font-variation-italic".clone(alloc),
             .@"font-variation-bold-italic" = try config.@"font-variation-bold-italic".clone(alloc),
             .@"font-codepoint-map" = try config.@"font-codepoint-map".clone(alloc),
+            .@"remux-symbol-fallback" = config.@"remux-symbol-fallback",
             .@"font-synthetic-style" = config.@"font-synthetic-style",
             .@"adjust-cell-width" = config.@"adjust-cell-width",
             .@"adjust-cell-height" = config.@"adjust-cell-height",
@@ -574,6 +577,7 @@ pub const Key = struct {
 
     /// The codepoint map configuration.
     codepoint_map: CodepointMap = .{},
+    symbol_fallback: ?bool = null,
 
     /// The metric modifier set configuration.
     metric_modifiers: Metrics.ModifierSet = .{},
@@ -708,6 +712,7 @@ pub const Key = struct {
                 bold_italic_offset,
             },
             .codepoint_map = codepoint_map,
+            .symbol_fallback = config.@"remux-symbol-fallback",
             .metric_modifiers = metric_modifiers,
             .font_size = font_size,
             .freetype_load_flags = if (font.face.FreetypeLoadFlags != void)
@@ -742,6 +747,7 @@ pub const Key = struct {
         autoHash(hasher, self.descriptors.len);
         for (self.descriptors) |d| d.hash(hasher);
         self.codepoint_map.hash(hasher);
+        autoHash(hasher, if (self.symbol_fallback) |on| @as(u8, @intFromBool(on)) else @as(u8, 2));
         autoHash(hasher, self.metric_modifiers.count());
         autoHash(hasher, self.freetype_load_flags);
         if (self.metric_modifiers.count() > 0) {

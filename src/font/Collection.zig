@@ -89,6 +89,8 @@ pub const AddOptions = struct {
     size_adjustment: SizeAdjustment,
     /// Whether this is a fallback face.
     fallback: bool,
+    /// A host-selected face is addressable by index only.
+    host_only: bool = false,
 };
 
 pub const AddError =
@@ -143,6 +145,7 @@ pub fn add(
         .entry = .{
             .face = .{ .loaded = owned_face },
             .fallback = opts.fallback,
+            .host_only = opts.host_only,
             .scale_factor = .{ .scale = scale_factor },
         },
     });
@@ -181,6 +184,7 @@ pub fn addDeferred(
         .entry = .{
             .face = .{ .deferred = face },
             .fallback = opts.fallback,
+            .host_only = opts.host_only,
             .scale_factor = .{ .adjustment = opts.size_adjustment },
         },
     });
@@ -279,7 +283,8 @@ pub fn getIndex(
     var i: usize = 0;
     var it = self.faces.get(style).constIterator(0);
     while (it.next()) |entry_or_alias| {
-        if (entry_or_alias.getConstEntry().hasCodepoint(cp, p_mode)) {
+        const entry = entry_or_alias.getConstEntry();
+        if (!entry.host_only and entry.hasCodepoint(cp, p_mode)) {
             return .{
                 .style = style,
                 .idx = @intCast(i),
@@ -763,6 +768,8 @@ pub const Entry = struct {
     /// Whether this face is a fallback face, see
     /// main doc comment on Entry for more info.
     fallback: bool,
+    /// A host-selected face is addressable by index only.
+    host_only: bool = false,
 
     /// Factor to multiply the collection size by for this face, or
     /// else the size adjustment that should be used to calculate

@@ -51,6 +51,7 @@ codepoint_map: ?CodepointMap = null,
 /// The descriptor cache is used to cache the descriptor to font face
 /// mapping for codepoint maps.
 descriptor_cache: DescriptorCache = .{},
+cell_font: @import("../remux/CellFont.zig") = .{},
 
 /// Set this to a non-null value to enable sprite glyph drawing. If this
 /// isn't enabled we'll just fall through to trying to use regular fonts
@@ -59,6 +60,7 @@ descriptor_cache: DescriptorCache = .{},
 sprite: ?SpriteFace = null,
 
 pub fn deinit(self: *CodepointResolver, alloc: Allocator) void {
+    self.cell_font.deinit(alloc);
     self.collection.deinit(alloc);
     self.descriptor_cache.deinit(alloc);
 }
@@ -155,6 +157,8 @@ pub fn getIndex(
         else
             .text,
     };
+
+    if (self.cell_font.index(alloc, &self.collection, cp, style, p) catch null) |idx| return idx;
 
     // If we can find the exact value, then return that.
     if (self.collection.getIndex(cp, style, p_mode)) |value| return value;
