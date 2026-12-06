@@ -347,7 +347,9 @@ pub fn renderGlyph(
     };
 
     const face = try self.collection.getFace(index);
-    const glyph = try face.renderGlyph(alloc, atlas, glyph_index, opts);
+    var render_opts = opts;
+    render_opts.fit_host_ink = self.cell_font.manages(&self.collection, index);
+    const glyph = try face.renderGlyph(alloc, atlas, glyph_index, render_opts);
     // log.warn("GLYPH={}", .{glyph});
     return glyph;
 }

@@ -344,16 +344,14 @@ pub const Face = struct {
         // function since it operates on cell-relative positions, not baseline.
         const cell_baseline: f64 = @floatFromInt(metrics.cell_baseline);
 
-        const glyph_size = constraint.constrain(
-            .{
-                .width = rect.size.width,
-                .height = rect.size.height,
-                .x = rect.origin.x,
-                .y = rect.origin.y + cell_baseline,
-            },
-            metrics,
-            opts.constraint_width,
-        );
+        const fit_host = opts.fit_host_ink and !is_color and opts.cell_width == 1;
+        const original: font.Glyph.Size = .{
+            .width = rect.size.width,
+            .height = rect.size.height,
+            .x = rect.origin.x,
+            .y = rect.origin.y + cell_baseline,
+        };
+        const glyph_size = if (fit_host) original else constraint.constrain(original, metrics, opts.constraint_width);
 
         var x = glyph_size.x;
         var y = glyph_size.y;
@@ -377,6 +375,14 @@ pub const Face = struct {
                 // for consistent subpixel positioning.
                 x -= @trunc(dx);
             }
+        }
+
+        if (fit_host) {
+            const fitted = @import("../../remux/CellFont.zig").fitInk(.{ .x = x, .y = y, .width = width, .height = height }, cell_width, cell_height);
+            x = fitted.x;
+            y = fitted.y;
+            width = fitted.width;
+            height = fitted.height;
         }
 
         // If this is a bitmap glyph, it will always render as full pixels,

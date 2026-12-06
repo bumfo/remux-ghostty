@@ -53,6 +53,9 @@ pub const RenderOptions = struct {
     /// optionally by the rasterizer to better layout the glyph.
     cell_width: ?u2 = null,
 
+    /// Use the assigned column for host-selected single-cell text symbols.
+    fit_host_ink: bool = false,
+
     /// Constraint and alignment properties for the glyph. The rasterizer
     /// should call the `constrain` function on this with the original size
     /// and bearings of the glyph to get remapped values that the glyph
