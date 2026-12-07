@@ -40,6 +40,7 @@ pub const swap_chain_count = 3;
 const log = std.log.scoped(.metal);
 
 layer: IOSurfaceLayer,
+presentation: @import("../remux/MetalPresentation.zig"),
 
 /// The shared render device.
 device: *const Device,
@@ -52,6 +53,9 @@ blending: configpkg.Config.AlphaBlending,
 
 /// We start an AutoreleasePool before `drawFrame` and end it afterwards.
 autorelease_pool: ?*objc.AutoreleasePool = null,
+
+extern fn remux_configure_metal_host(host: objc.c.id, device: objc.c.id) bool;
+extern fn remux_stop_metal_host(host: objc.c.id) void;
 
 pub fn init(
     alloc: Allocator,
@@ -91,7 +95,10 @@ pub fn init(
     // Create an IOSurfaceLayer which we can assign to the view to make
     // it in to a "layer-hosting view", so that we can manually control
     // the layer contents.
-    var layer = try IOSurfaceLayer.init();
+    const native_drawables = builtin.os.tag == .ios and
+        info.view.msgSend(bool, "respondsToSelector:", .{objc.sel("remuxUsesMetalDrawables").value}) and
+        info.view.msgSend(bool, "remuxUsesMetalDrawables", .{});
+    var layer = try IOSurfaceLayer.init(native_drawables);
     errdefer layer.release();
 
     // Add our layer to the view.
@@ -109,6 +116,8 @@ pub fn init(
         },
 
         .ios => {
+            if (native_drawables and !remux_configure_metal_host(layer.layer.value, mtl_device.value))
+                return error.MetalFailed;
             const view_layer = objc.Object.fromId(info.view.getProperty(?*anyopaque, "layer"));
             view_layer.msgSend(void, objc.sel("addSublayer:"), .{layer.layer.value});
         },
@@ -130,6 +139,7 @@ pub fn init(
 
     return .{
         .layer = layer,
+        .presentation = .{ .enabled = native_drawables },
         .device = device,
         .queue = queue,
         .blending = opts.config.blending,
@@ -141,9 +151,11 @@ pub fn deinit(self: *Metal) void {
     // and the view keeps it after we release our reference. Remove it so a
     // view that outlives this renderer doesn't keep our last frame.
     if (comptime builtin.os.tag == .ios) {
+        if (self.presentation.enabled) remux_stop_metal_host(self.layer.layer.value);
         self.layer.layer.msgSend(void, objc.sel("removeFromSuperlayer"), .{});
     }
 
+    self.releaseSpareTargets();
     self.queue.release();
 
     // The MTLDevice is app-scoped and destroyed
@@ -238,6 +250,14 @@ pub fn initTarget(self: *const Metal, width: usize, height: usize) !Target {
         .width = width,
         .height = height,
     });
+}
+
+pub fn acquireWritableTarget(self: *Metal, target: *Target) !void {
+    try self.presentation.acquireWritableTarget(self, target);
+}
+
+pub fn releaseSpareTargets(self: *Metal) void {
+    self.presentation.releaseSpareTargets();
 }
 
 /// Present the provided target.

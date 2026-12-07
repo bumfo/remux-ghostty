@@ -14,16 +14,17 @@ const log = std.log.scoped(.IOSurfaceLayer);
 
 /// We subclass CALayer with a custom display handler, we only need
 /// to make the subclass once, and then we can use it as a singleton.
-var Subclass: ?objc.Class = null;
+var subclasses: [2]?objc.Class = .{ null, null };
+extern fn remux_link_metal_host() void;
 
 /// The underlying CALayer
 layer: objc.Object,
 
-pub fn init() !IOSurfaceLayer {
+pub fn init(native_drawables: bool) !IOSurfaceLayer {
     // The layer returned by `[CALayer layer]` is autoreleased, which means
     // that at the end of the current autorelease pool it will be deallocated
     // if it isn't retained, so we retain it here manually an extra time.
-    const layer = (try getSubclass()).msgSend(
+    const layer = (try getSubclass(native_drawables)).msgSend(
         objc.Object,
         objc.sel("layer"),
         .{},
@@ -144,14 +145,18 @@ pub fn setDisplayCallback(
     );
 }
 
-fn getSubclass() error{ObjCFailed}!objc.Class {
-    if (Subclass) |c| return c;
+fn getSubclass(native_drawables: bool) error{ObjCFailed}!objc.Class {
+    const index = @intFromBool(native_drawables);
+    if (subclasses[index]) |c| return c;
 
-    const CALayer =
-        objc.getClass("CALayer") orelse return error.ObjCFailed;
+    const parent = if (@import("builtin").os.tag == .ios and native_drawables) parent: {
+        remux_link_metal_host();
+        break :parent objc.getClass("RMXMetalHostLayer");
+    } else objc.getClass("CALayer");
+    const CALayer = parent orelse return error.ObjCFailed;
 
     var subclass =
-        objc.allocateClassPair(CALayer, "IOSurfaceLayer") orelse return error.ObjCFailed;
+        objc.allocateClassPair(CALayer, if (native_drawables) "RemuxDrawableHostLayer" else "IOSurfaceLayer") orelse return error.ObjCFailed;
     errdefer objc.disposeClassPair(subclass);
 
     if (!subclass.addIvar("display_cb")) return error.ObjCFailed;
@@ -186,7 +191,7 @@ fn getSubclass() error{ObjCFailed}!objc.Class {
 
     objc.registerClassPair(subclass);
 
-    Subclass = subclass;
+    subclasses[index] = subclass;
 
     return subclass;
 }

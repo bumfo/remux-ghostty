@@ -653,6 +653,13 @@ pub fn add(
         }
     }
 
+    if (target.result.os.tag == .ios) {
+        step.root_module.addCSourceFile(.{
+            .file = b.path("src/remux/DrawablePresenter.m"),
+            .flags = &.{ "-fobjc-arc", "-fblocks", "-Wno-macro-redefined" },
+        });
+    }
+
     // If we're building an exe then we have additional dependencies.
     if (step.kind != .lib) {
         // We always statically compile glad

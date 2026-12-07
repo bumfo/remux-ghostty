@@ -35,6 +35,7 @@ surface: *IOSurface,
 
 /// The underlying MTLTexture.
 texture: objc.Object,
+pixel_format: mtl.MTLPixelFormat,
 
 /// Remux: the rows of the frame last drawn into this target.
 frame_rows: @import("../../remux/frame_rows.zig").FrameRows = .{},
@@ -61,6 +62,8 @@ pub fn init(opts: Options) !Self {
         .bytes_per_element = 4,
         .colorspace = colorspace,
     });
+
+    errdefer surface.deinit();
 
     // Create our descriptor
     const desc = init: {
@@ -100,6 +103,7 @@ pub fn init(opts: Options) !Self {
     return .{
         .surface = surface,
         .texture = texture,
+        .pixel_format = opts.pixel_format,
         .width = opts.width,
         .height = opts.height,
     };

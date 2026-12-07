@@ -14,6 +14,8 @@ const RenderPass = @import("RenderPass.zig");
 const Health = @import("../../renderer.zig").Health;
 
 const log = std.log.scoped(.metal);
+const builtin = @import("builtin");
+extern fn remux_finish_metal_frame(host: objc.c.id, ticket: *anyopaque, healthy: bool) void;
 
 /// Options for beginning a frame.
 pub const Options = struct {
@@ -48,6 +50,7 @@ pub fn begin(
             .renderer = renderer,
             .target = target,
             .sync = false,
+            .ticket = renderer.api.presentation.acquireFrame(target),
         },
         &bufferCompleted,
     );
@@ -60,6 +63,7 @@ const CompletionBlock = objc.Block(struct {
     renderer: *Renderer,
     target: *Target,
     sync: bool,
+    ticket: ?*anyopaque,
 }, .{
     objc.c.id, // MTLCommandBuffer
 }, void);
@@ -78,7 +82,9 @@ fn bufferCompleted(
     };
 
     // If the frame is healthy, present it.
-    if (health == .healthy) {
+    if (builtin.os.tag == .ios and block.ticket != null) {
+        remux_finish_metal_frame(block.renderer.api.layer.layer.value, block.ticket.?, health == .healthy);
+    } else if (health == .healthy) {
         block.renderer.api.present(
             block.target.*,
             block.sync,

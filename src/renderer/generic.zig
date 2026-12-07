@@ -1329,6 +1329,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// Caller must lock the draw mutex before calling this function.
         /// Resources that are already released are skipped.
         pub fn releaseGpuResources(self: *Self) void {
+            if (@hasDecl(GraphicsAPI, "releaseSpareTargets")) self.api.releaseSpareTargets();
             if (self.swap_chain) |*sc| {
                 // Waits for any in-flight frames to complete, then
                 // frees all GPU resources.
@@ -2020,6 +2021,8 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 );
                 frame.target_config_modified = self.target_config_modified;
             }
+
+            if (@hasDecl(GraphicsAPI, "acquireWritableTarget")) try self.api.acquireWritableTarget(&frame.target);
 
             // Upload images to the GPU as necessary.
             _ = self.images.upload(self.alloc, &self.api);
