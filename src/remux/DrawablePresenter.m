@@ -45,14 +45,12 @@
 @implementation RMXMetalHostLayer {
     CAMetalLayer *_screen;
     id<MTLCommandQueue> _queue;
-    dispatch_queue_t _worker;
     RMXMetalFrame *_published;       // Main thread. Owns the readable pixels.
     RMXMetalFrame *_incoming;        // Protected by @synchronized(self).
-    RMXMetalFrame *_pendingDisplay;
     uint64_t _newestSerial;
     uint64_t _lastEnqueued;
     BOOL _mainScheduled;
-    BOOL _workerScheduled;
+    BOOL _retryScheduled; // Main thread.
     BOOL _stopped;
 }
 
@@ -61,6 +59,7 @@
     if (!_queue) return NO;
     _screen = [CAMetalLayer layer];
     _screen.device = device;
+    _screen.presentsWithTransaction = YES;
     _screen.framebufferOnly = NO; // Destination of a GPU blit.
     _screen.opaque = NO;
     _screen.contentsGravity = kCAGravityTopLeft;
@@ -71,7 +70,6 @@
                         @"contents": NSNull.null, @"contentsScale": NSNull.null};
     _remuxPublishedFrame = [CALayer layer];
     _remuxPublishedFrame.actions = _screen.actions;
-    _worker = dispatch_queue_create("dev.remux.metal.presentation", DISPATCH_QUEUE_SERIAL);
     [self addSublayer:_screen];
     return YES;
 }
@@ -124,88 +122,71 @@
 }
 
 - (void)enqueuePublishedFrame {
+    @synchronized (self) {
+        if (_stopped) return;
+    }
     RMXMetalFrame *frame = _published;
     if (![self matchesBounds:frame]) return;
     // Detached panes still publish snapshots and satisfy preparation gates.
     id<RMXWindowOwner> view = (id)self.superlayer.delegate;
     if (!view || ([view respondsToSelector:@selector(window)] && !view.window)) {
-        @synchronized (self) { _lastEnqueued = 0; _pendingDisplay = nil; }
+        _lastEnqueued = 0;
         return;
     }
+    if (frame.serial == _lastEnqueued) return;
     _screen.frame = self.bounds;
     _screen.contentsScale = self.contentsScale;
-    CGSize size = CGSizeMake(frame.texture.width, frame.texture.height);
+    id<MTLTexture> src = frame.texture;
+    CGSize size = CGSizeMake(src.width, src.height);
     if (!CGSizeEqualToSize(_screen.drawableSize, size)) _screen.drawableSize = size;
-    if (_screen.pixelFormat != frame.texture.pixelFormat) _screen.pixelFormat = frame.texture.pixelFormat;
-    @synchronized (self) {
-        if (_stopped || frame.serial == _lastEnqueued) return;
-        _lastEnqueued = frame.serial;
-        _pendingDisplay = frame;
-        if (_workerScheduled) return;
-        _workerScheduled = YES;
-    }
-    dispatch_async(_worker, ^{ [self displayLatest]; });
-}
+    if (_screen.pixelFormat != src.pixelFormat) _screen.pixelFormat = src.pixelFormat;
 
-- (void)displayLatest {
-    for (;;) {
-        @autoreleasepool {
-            @synchronized (self) {
-                if (_stopped || !_pendingDisplay) { _workerScheduled = NO; return; }
-            }
-            // May wait for the display. Never hold the renderer lock or the
-            // main thread here. Pick the latest picture *after* waiting.
-            id<CAMetalDrawable> drawable = [_screen nextDrawable];
-            __attribute__((objc_precise_lifetime)) RMXMetalFrame *frame;
-            @synchronized (self) {
-                if (_stopped) { _workerScheduled = NO; return; }
-                frame = _pendingDisplay;
-                _pendingDisplay = nil;
-            }
-            if (!frame) continue;  // Detached while nextDrawable was waiting.
-            id<MTLTexture> src = frame.texture, dst = drawable.texture;
-            if (!drawable || src.width != dst.width || src.height != dst.height || src.pixelFormat != dst.pixelFormat) {
-                [self retryLatest];
-                return;
-            }
-            id<MTLCommandBuffer> command = [_queue commandBuffer];
-            id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
-            if (!blit) {
-                [self retryLatest];
-                return;
-            }
-            [blit copyFromTexture:src toTexture:dst];
-            [blit endEncoding];
-            [command presentDrawable:drawable];
-            [command commit];
-            // Bound GPU work and keep the source lease through the copy.
-            [command waitUntilCompleted];
-            if (command.status == MTLCommandBufferStatusError) {
-                [self retryLatest];
-                return;
-            }
+    id<CAMetalDrawable> drawable = [_screen nextDrawable];
+    id<MTLTexture> dst = drawable.texture;
+    if (!dst || src.width != dst.width || src.height != dst.height || src.pixelFormat != dst.pixelFormat) {
+        [self retryLatest];
+        return;
+    }
+    id<MTLCommandBuffer> command = [_queue commandBuffer];
+    id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
+    if (!blit) {
+        [self retryLatest];
+        return;
+    }
+    [blit copyFromTexture:src toTexture:dst];
+    [blit endEncoding];
+    // Capturing the frame holds its IOSurface lease through the GPU read.
+    [command addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+        if (completed.status == MTLCommandBufferStatusError) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (self->_lastEnqueued == frame.serial) {
+                    self->_lastEnqueued = 0;
+                    [self retryLatest];
+                }
+            });
         }
-    }
+    }];
+    _lastEnqueued = frame.serial;
+    [command commit];
+    [command waitUntilScheduled];
+    // Present on this thread so the drawable joins the scroll view's transaction.
+    [drawable present];
 }
 
-// Retry the current publication after a resize, temporary drawable starvation,
-// or a GPU submission error. Newer publications can restart the worker sooner.
 - (void)retryLatest {
-    @synchronized (self) {
-        _workerScheduled = NO;
-        _pendingDisplay = nil;
-        _lastEnqueued = 0;
-        if (_stopped) return;
-    }
+    if (_retryScheduled) return;
+    _retryScheduled = YES;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 33 * NSEC_PER_MSEC),
-                   dispatch_get_main_queue(), ^{ [self enqueuePublishedFrame]; });
+                   dispatch_get_main_queue(), ^{
+        self->_retryScheduled = NO;
+        [self enqueuePublishedFrame];
+    });
 }
 
 - (void)stop {
     @synchronized (self) {
         _stopped = YES;
         _incoming = nil;
-        _pendingDisplay = nil;
     }
 }
 @end
