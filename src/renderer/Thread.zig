@@ -705,7 +705,11 @@ fn cursorTimerCallback(
     };
 
     t.flags.cursor_blink_visible = !t.flags.cursor_blink_visible;
-    t.wakeup.notify() catch {};
+    // Keep the phase current for the return to the prompt. During iOS history
+    // scrolling, a cursor outside the displayed rows has nothing to redraw.
+    if (builtin.os.tag != .ios or t.renderer.cursor_in_viewport.load(.monotonic)) {
+        t.wakeup.notify() catch {};
+    }
 
     t.cursor_h.run(
         &t.loop,

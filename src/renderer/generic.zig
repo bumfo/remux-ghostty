@@ -353,6 +353,9 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// hidden surface whose request stands.
         frame_requested: std.atomic.Value(bool) = .init(false),
 
+        /// Assume the cursor can be drawn until the first viewport is known.
+        cursor_in_viewport: std.atomic.Value(bool) = .init(true),
+
         /// Remux: the cursor as of the cells last rebuilt (frame_rows.zig).
         remux_cursor: remux_frame_rows.Cursor = .{},
 
@@ -1590,6 +1593,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                         &self.terminal_state,
                         state.terminal.screens.active,
                     )) |viewport| self.terminal_state.cursor.viewport = viewport;
+                }
+
+                // Include the cursor in the partially visible overscan row.
+                if (comptime builtin.os.tag == .ios) {
+                    self.cursor_in_viewport.store(self.terminal_state.cursor.viewport != null, .monotonic);
                 }
 
                 // If our terminal state is dirty at all we need to redo
