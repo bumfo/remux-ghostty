@@ -95,9 +95,9 @@ pub fn init(
     // Create an IOSurfaceLayer which we can assign to the view to make
     // it in to a "layer-hosting view", so that we can manually control
     // the layer contents.
-    const native_drawables = builtin.os.tag == .ios and
-        info.view.msgSend(bool, "respondsToSelector:", .{objc.sel("remuxUsesMetalDrawables").value}) and
-        info.view.msgSend(bool, "remuxUsesMetalDrawables", .{});
+    const remux_view = builtin.os.tag == .ios and
+        info.view.msgSend(bool, "respondsToSelector:", .{objc.sel("remuxUsesMetalDrawables").value});
+    const native_drawables = remux_view and info.view.msgSend(bool, "remuxUsesMetalDrawables", .{});
     var layer = try IOSurfaceLayer.init(native_drawables);
     errdefer layer.release();
 
@@ -139,7 +139,7 @@ pub fn init(
 
     return .{
         .layer = layer,
-        .presentation = .{ .enabled = native_drawables },
+        .presentation = .{ .enabled = native_drawables, .isolated_surfaces = remux_view and !native_drawables },
         .device = device,
         .queue = queue,
         .blending = opts.config.blending,

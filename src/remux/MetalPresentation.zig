@@ -1,4 +1,4 @@
-//! Private frame sources for the opt-in iOS drawable presenter.
+//! Frame sources for Remux's iOS terminal presentation paths.
 const Presentation = @This();
 const std = @import("std");
 const builtin = @import("builtin");
@@ -8,6 +8,7 @@ const Metal = @import("../renderer/Metal.zig");
 const Target = Metal.Target;
 
 enabled: bool,
+isolated_surfaces: bool,
 frame_serial: u64 = 0,
 spare_targets: [Metal.swap_chain_count]?Target = .{null} ** Metal.swap_chain_count,
 retire_index: usize = 0,
@@ -27,6 +28,14 @@ pub fn acquireFrame(self: *Presentation, target: *const Target) ?*anyopaque {
 /// published readback. The frame-state semaphore only protects GPU encoding.
 pub fn acquireWritableTarget(self: *Presentation, metal: *const Metal, target: *Target) !void {
     if (comptime builtin.os.tag != .ios) return;
+    if (self.isolated_surfaces) {
+        // Core Animation can keep displaying a completed surface after this
+        // frame slot is available again. Give the next draw its own pixels.
+        const next = try metal.initTarget(target.width, target.height);
+        target.deinit();
+        target.* = next;
+        return;
+    }
     if (!self.enabled or IOSurfaceIsInUse(target.surface) == 0) return;
     for (&self.spare_targets) |*slot| {
         if (slot.*) |*spare| {
