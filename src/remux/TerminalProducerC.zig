@@ -21,7 +21,11 @@ pub const Config = extern struct {
     max_scrollback: usize = 10_000,
 };
 
+const ReplyCallback = *const fn (?*anyopaque, [*]const u8, usize) callconv(.c) void;
+
 pub const Producer = struct {
+    reply_cb: ?ReplyCallback = null,
+    userdata: ?*anyopaque = null,
     alloc: std.mem.Allocator,
     terminal: *SharedTerminal,
     stream: TerminalStream,
@@ -59,6 +63,21 @@ pub const Producer = struct {
         self.stream.deinit();
         self.terminal.release();
         alloc.destroy(self);
+    }
+
+    fn writeReply(handler: *TerminalStream.Handler, bytes: []const u8) void {
+        const stream: *TerminalStream = @fieldParentPtr("handler", handler);
+        const self: *Producer = @fieldParentPtr("stream", stream);
+        if (self.reply_cb) |cb| cb(self.userdata, bytes.ptr, bytes.len);
+    }
+
+    fn attributes(_: *TerminalStream.Handler) @import("../terminal/device_attributes.zig").Attributes {
+        return .{};
+    }
+
+    fn size(handler: *TerminalStream.Handler) ?@import("../terminal/size_report.zig").Size {
+        const t = handler.terminal;
+        return .{ .rows = t.rows, .columns = t.cols, .cell_width = t.width_px / t.cols, .cell_height = t.height_px / t.rows };
     }
 
     fn feed(self: *Producer, bytes: []const u8) Result {
@@ -115,8 +134,7 @@ pub const Producer = struct {
         cell_height_px: u32,
     ) Result {
         if (self.poisoned) return .semantic_failure;
-        const terminal = &self.terminal.terminal;
-        terminal.resize(terminal.gpa(), .{
+        self.stream.handler.resize(.{
             .cols = columns,
             .rows = rows,
             .cell_size_px = .{ .width = cell_width_px, .height = cell_height_px },
@@ -149,6 +167,15 @@ pub export fn ghostty_terminal_producer_new(
 
     out.* = Producer.init(global.alloc(), config.*) catch return .out_of_memory;
     return .ok;
+}
+
+pub export fn ghostty_terminal_producer_set_reply_callback(producer: ?*Producer, cb: ?ReplyCallback, userdata: ?*anyopaque) void {
+    const p = producer orelse return;
+    p.reply_cb = cb;
+    p.userdata = userdata;
+    p.stream.handler.effects.write_pty = if (cb != null) Producer.writeReply else null;
+    p.stream.handler.effects.device_attributes = if (cb != null) Producer.attributes else null;
+    p.stream.handler.effects.size = if (cb != null) Producer.size else null;
 }
 
 pub export fn ghostty_terminal_producer_retain_terminal(
@@ -803,4 +830,27 @@ test "terminal producer resize and feed is never observed between its steps" {
 
     try testing.expect(observer.observed.load(.monotonic) > 0);
     try testing.expectEqual(@as(usize, 0), observer.mismatches.load(.monotonic));
+}
+
+test "terminal producer delivers query replies only to an opted-in host" {
+    const Sink = struct {
+        bytes: std.ArrayList(u8) = .empty,
+        fn write(userdata: ?*anyopaque, ptr: [*]const u8, len: usize) callconv(.c) void {
+            const self: *@This() = @ptrCast(@alignCast(userdata.?));
+            self.bytes.appendSlice(std.testing.allocator, ptr[0..len]) catch unreachable;
+        }
+    };
+    var sink: Sink = .{};
+    defer sink.bytes.deinit(std.testing.allocator);
+    const p = try Producer.init(std.testing.allocator, .{});
+    defer p.deinit();
+    ghostty_terminal_producer_set_reply_callback(p, &Sink.write, &sink);
+    try std.testing.expectEqual(Result.ok, p.resize(91, 37, 8, 16));
+    try std.testing.expectEqual(Result.ok, p.feed("ab\x1b["));
+    try std.testing.expectEqual(Result.ok, p.feed("6n\x1b[18t\x1b[c"));
+    try std.testing.expectEqualStrings("\x1b[1;3R\x1b[8;37;91t\x1b[?62;22c", sink.bytes.items);
+    ghostty_terminal_producer_set_reply_callback(p, null, null);
+    sink.bytes.clearRetainingCapacity();
+    try std.testing.expectEqual(Result.ok, p.feed("\x1b[6n"));
+    try std.testing.expectEqual(@as(usize, 0), sink.bytes.items.len);
 }

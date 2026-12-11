@@ -1621,6 +1621,13 @@ ghostty_terminal_producer_config_new(void);
 GHOSTTY_API ghostty_terminal_producer_result_e ghostty_terminal_producer_new(
     const ghostty_terminal_producer_config_s*,
     ghostty_terminal_producer_t*);
+// Opt into terminal protocol replies when feeding a live byte stream. The callback
+// runs synchronously on the producer owner thread, including during resize. Copy
+// bytes before returning and never reenter the producer. NULL disables replies.
+// Keep userdata valid until the callback is cleared or the producer is freed.
+typedef void (*ghostty_terminal_producer_reply_cb)(void*, const uint8_t*, size_t);
+GHOSTTY_API void ghostty_terminal_producer_set_reply_callback(
+    ghostty_terminal_producer_t, ghostty_terminal_producer_reply_cb, void*);
 // Returns the producer's canonical terminal with one retained reference. The
 // caller releases it exactly once with ghostty_terminal_release. Producer,
 // retained terminal, and terminal surface may be freed in any order.
