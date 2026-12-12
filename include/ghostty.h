@@ -1608,6 +1608,12 @@ typedef struct {
   bool backend_sized_grid;
 } ghostty_terminal_surface_config_s;
 
+// Locate the retained viewport in another primary screen by matching logical
+// lines across reflow and history trimming. Neither viewport is moved. False
+// for a missing line, live bottom, alternate screen or invalid input.
+GHOSTTY_API bool ghostty_terminal_find_history_row(
+    ghostty_terminal_t retained, ghostty_terminal_t replacement, uint64_t* row);
+
 // Copy the active primary screen and its scrollback into an independent
 // producer for read-only browsing. Preserves cell styles, soft wraps and the
 // current viewport. Never exposes a primary screen behind an alternate one.

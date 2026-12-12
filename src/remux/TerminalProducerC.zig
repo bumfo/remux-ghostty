@@ -169,6 +169,29 @@ pub export fn ghostty_terminal_producer_new(
     return .ok;
 }
 
+pub export fn ghostty_terminal_find_history_row(
+    retained: ?*SharedTerminal,
+    replacement: ?*SharedTerminal,
+    row: ?*u64,
+) bool {
+    const from = retained orelse return false;
+    const to = replacement orelse return false;
+    const out = row orelse return false;
+    if (from == to) return false;
+    // Take both locks in address order. Neither screen is moved during the lookup.
+    const first, const second = if (@intFromPtr(from) < @intFromPtr(to)) .{ from, to } else .{ to, from };
+    first.mutex.lockUncancelable(first.terminal.io());
+    defer first.mutex.unlock(first.terminal.io());
+    second.mutex.lockUncancelable(second.terminal.io());
+    defer second.mutex.unlock(second.terminal.io());
+    if (from.terminal.screens.active_key != .primary or to.terminal.screens.active_key != .primary) return false;
+    out.* = @import("history.zig").findRow(
+        &from.terminal.screens.active.pages,
+        &to.terminal.screens.active.pages,
+    ) orelse return false;
+    return true;
+}
+
 pub export fn ghostty_terminal_producer_clone_history(
     source: ?*SharedTerminal,
     out_ptr: ?*?*Producer,
@@ -303,6 +326,7 @@ test "terminal producer C ABI matches ghostty header" {
     try testing.expect(@hasDecl(c, "ghostty_terminal_producer_config_new"));
     try testing.expect(@hasDecl(c, "ghostty_terminal_producer_new"));
     try testing.expect(@hasDecl(c, "ghostty_terminal_producer_clone_history"));
+    try testing.expect(@hasDecl(c, "ghostty_terminal_find_history_row"));
     try testing.expect(@hasDecl(c, "ghostty_terminal_producer_retain_terminal"));
     try testing.expect(@hasDecl(c, "ghostty_terminal_producer_feed"));
     try testing.expect(@hasDecl(c, "ghostty_terminal_producer_resize"));
@@ -923,4 +947,27 @@ test "terminal producer clones primary history for independent reflow" {
     var hidden: ?*Producer = null;
     try testing.expectEqual(Result.invalid_input, ghostty_terminal_producer_clone_history(source.terminal, &hidden));
     try testing.expect(hidden == null);
+}
+
+test "terminal producer maps an offline viewport after trimming and rewrap" {
+    const testing = std.testing;
+    const a = try Producer.init(testing.allocator, .{ .columns = 8, .rows = 3, .max_scrollback = 1024 * 1024 });
+    defer a.deinit();
+    const b = try Producer.init(testing.allocator, .{ .columns = 6, .rows = 3, .max_scrollback = 1024 * 1024 });
+    defer b.deinit();
+    try testing.expectEqual(Result.ok, a.feed("drop1\r\ndrop2\r\nabcdefghijk\r\nsame\r\nnext\r\nmore\r\nend"));
+    try testing.expectEqual(Result.ok, b.feed("abcdefghijk\r\nsame\r\nnext\r\nmore\r\nend\r\nnew"));
+    var row: u64 = 0;
+    try testing.expect(!ghostty_terminal_find_history_row(a.terminal, b.terminal, &row));
+    a.terminal.terminal.scrollViewport(.{ .row = 3 });
+    try testing.expect(ghostty_terminal_find_history_row(a.terminal, b.terminal, &row));
+    try testing.expectEqual(1, row);
+    a.terminal.terminal.scrollViewport(.{ .row = 4 });
+    try testing.expect(ghostty_terminal_find_history_row(a.terminal, b.terminal, &row));
+    try testing.expectEqual(2, row);
+    a.terminal.terminal.scrollViewport(.top);
+    try testing.expect(!ghostty_terminal_find_history_row(a.terminal, b.terminal, &row));
+    try testing.expectEqual(4, b.terminal.terminal.screens.active.pages.scrollbar().offset);
+    try testing.expectEqual(Result.ok, b.feed("\x1b[?1049h"));
+    try testing.expect(!ghostty_terminal_find_history_row(a.terminal, b.terminal, &row));
 }
