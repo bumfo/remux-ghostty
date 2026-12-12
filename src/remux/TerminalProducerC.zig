@@ -169,6 +169,47 @@ pub export fn ghostty_terminal_producer_new(
     return .ok;
 }
 
+pub export fn ghostty_terminal_producer_clone_history(
+    source: ?*SharedTerminal,
+    out_ptr: ?*?*Producer,
+) Result {
+    const out = out_ptr orelse return .invalid_input;
+    out.* = null;
+    const shared = source orelse return .invalid_input;
+    shared.mutex.lockUncancelable(shared.terminal.io());
+    defer shared.mutex.unlock(shared.terminal.io());
+    const original = &shared.terminal;
+    if (original.screens.active_key != .primary) return .invalid_input;
+
+    const copy = Producer.init(shared.alloc, .{
+        .columns = original.cols,
+        .rows = original.rows,
+    }) catch return .out_of_memory;
+    const terminal = &copy.terminal.terminal;
+    const screen = original.screens.active.clone(
+        original.io(),
+        shared.alloc,
+        .{ .screen = .{} },
+        null,
+    ) catch {
+        copy.deinit();
+        return .out_of_memory;
+    };
+    terminal.screens.active.deinit();
+    terminal.screens.active.* = screen;
+    terminal.colors = original.colors;
+    terminal.width_px = original.width_px;
+    terminal.height_px = original.height_px;
+    // There is no remote shell to redraw the last prompt after reflow.
+    terminal.flags.shell_redraws_prompt = .false;
+    terminal.modes.set(.cursor_visible, original.modes.get(.cursor_visible));
+    const scroll = original.screens.active.pages.scrollbar();
+    if (scroll.offset + scroll.len < scroll.total)
+        terminal.scrollViewport(.{ .row = scroll.offset });
+    out.* = copy;
+    return .ok;
+}
+
 pub export fn ghostty_terminal_producer_set_reply_callback(producer: ?*Producer, cb: ?ReplyCallback, userdata: ?*anyopaque) void {
     const p = producer orelse return;
     p.reply_cb = cb;
@@ -261,6 +302,7 @@ test "terminal producer C ABI matches ghostty header" {
 
     try testing.expect(@hasDecl(c, "ghostty_terminal_producer_config_new"));
     try testing.expect(@hasDecl(c, "ghostty_terminal_producer_new"));
+    try testing.expect(@hasDecl(c, "ghostty_terminal_producer_clone_history"));
     try testing.expect(@hasDecl(c, "ghostty_terminal_producer_retain_terminal"));
     try testing.expect(@hasDecl(c, "ghostty_terminal_producer_feed"));
     try testing.expect(@hasDecl(c, "ghostty_terminal_producer_resize"));
@@ -853,4 +895,32 @@ test "terminal producer delivers query replies only to an opted-in host" {
     sink.bytes.clearRetainingCapacity();
     try std.testing.expectEqual(Result.ok, p.feed("\x1b[6n"));
     try std.testing.expectEqual(@as(usize, 0), sink.bytes.items.len);
+}
+
+test "terminal producer clones primary history for independent reflow" {
+    const testing = std.testing;
+    const source = try Producer.init(testing.allocator, .{ .columns = 8, .rows = 3, .max_scrollback = 1024 * 1024 });
+    defer source.deinit();
+    try testing.expectEqual(Result.ok, source.feed("first\r\n\x1b[31mABCDEFGHIJKL\x1b[0m\r\nsecond\r\nthird\r\nfourth"));
+    const original = &source.terminal.terminal;
+    original.scrollViewport(.{ .row = 1 });
+    var copy: ?*Producer = null;
+    try testing.expectEqual(Result.ok, ghostty_terminal_producer_clone_history(source.terminal, &copy));
+    defer copy.?.deinit();
+    const clone = &copy.?.terminal.terminal;
+    try testing.expectEqual(1, clone.screens.active.pages.scrollbar().offset);
+    try testing.expectEqual(Result.ok, copy.?.resize(16, 3, 8, 16));
+    const row = clone.screens.active.pages.getTopLeft(.viewport);
+    try testing.expectEqual(@as(u21, 'A'), row.cells(.all)[0].codepoint());
+    try testing.expectEqual(@as(u21, 'L'), row.cells(.all)[11].codepoint());
+    try testing.expect(row.cells(.all)[11].style_id != 0);
+    try testing.expectEqual(@as(u21, 's'), row.down(1).?.cells(.all)[0].codepoint());
+    try testing.expectEqual(Result.ok, copy.?.resize(8, 3, 8, 16));
+    try testing.expect(clone.screens.active.pages.getTopLeft(.viewport).rowAndCell().row.wrap);
+    try testing.expectEqual(8, original.cols);
+    try testing.expectEqual(1, original.screens.active.pages.scrollbar().offset);
+    try testing.expectEqual(Result.ok, source.feed("\x1b[?1049hprivate"));
+    var hidden: ?*Producer = null;
+    try testing.expectEqual(Result.invalid_input, ghostty_terminal_producer_clone_history(source.terminal, &hidden));
+    try testing.expect(hidden == null);
 }

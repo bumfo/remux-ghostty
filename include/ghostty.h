@@ -1608,6 +1608,13 @@ typedef struct {
   bool backend_sized_grid;
 } ghostty_terminal_surface_config_s;
 
+// Copy the active primary screen and its scrollback into an independent
+// producer for read-only browsing. Preserves cell styles, soft wraps and the
+// current viewport. Never exposes a primary screen behind an alternate one.
+// No parser, PTY callbacks or renderer are shared. Free as for producer_new.
+GHOSTTY_API ghostty_terminal_producer_result_e ghostty_terminal_producer_clone_history(
+    ghostty_terminal_t, ghostty_terminal_producer_t*);
+
 // Returns the default producer configuration: 80 columns, 24 rows, and 10,000
 // bytes of scrollback. Zero max_scrollback disables scrollback.
 GHOSTTY_API ghostty_terminal_producer_config_s
