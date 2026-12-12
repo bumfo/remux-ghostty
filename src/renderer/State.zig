@@ -38,6 +38,9 @@ mouse: Mouse = .{},
 /// whole-row addressed.
 scroll_cell_offset: f64 = 0,
 
+/// Additional drawable rows on an embedded terminal, protected by mutex.
+remux_overscan: terminalpkg.RenderState.Overscan = .{},
+
 /// The number of threads currently waiting to acquire `mutex` via
 /// `lockDemand`. This is not protected by the mutex; it is read by
 /// hot lock/unlock loops (the IO parse thread) in `yieldToDemand` to

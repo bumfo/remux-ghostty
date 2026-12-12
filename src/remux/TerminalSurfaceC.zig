@@ -549,6 +549,21 @@ pub const CAPI = if (apprt.runtime == apprt.embedded) struct {
         return .ok;
     }
 
+    export fn ghostty_terminal_surface_set_overscan(
+        surface: ?*Surface,
+        above: u16,
+        below: u16,
+    ) Result {
+        const value = surface orelse return .invalid_input;
+        if (above > 64 or below > 64) return .invalid_input;
+        const state = &value.core.runtime.state;
+        state.lockDemand(global.io());
+        state.remux_overscan = .{ .above = above, .below = below };
+        state.unlockDemand(global.io());
+        value.core.requestFrame() catch |err| return operationError("set overscan", err);
+        return .ok;
+    }
+
     export fn ghostty_terminal_surface_set_size(
         surface: ?*Surface,
         width: u32,

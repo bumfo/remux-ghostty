@@ -67,13 +67,15 @@ pub const Grid = struct {
 /// picture drawn.
 pub fn ofRenderer(renderer: anytype) FrameRows {
     const cells = &renderer.cells;
+    const above: usize = renderer.remux_overscan.above;
+    const below: usize = renderer.remux_overscan.below;
     const grid: Grid = .{
-        .rows = cells.size.rows,
+        .rows = cells.size.rows - above - below,
         .columns = cells.size.columns,
         .cell_height = @floatFromInt(renderer.size.cell.height),
         .top = @as(f32, @floatFromInt(renderer.size.padding.top)) -
             renderer.uniforms.scroll_cell_offset * @as(f32, @floatFromInt(renderer.size.cell.height)),
-        .surface_height = @floatFromInt(renderer.size.screen.height),
+        .surface_height = @floatFromInt(renderer.size.screen.height -| (above + below) * renderer.size.cell.height),
     };
     // Only images the renderer has uploaded are drawn; one still pending or that failed to upload is skipped.
     var image_bottom: ?f32 = null;
@@ -85,7 +87,28 @@ pub fn ofRenderer(renderer: anytype) FrameRows {
         }
         if (placementBottom(grid, placement)) |bottom| image_bottom = @max(image_bottom orelse bottom, bottom);
     }
-    return measure(grid, cells.fg_rows, cells.activeBackgroundCells(), renderer.remux_cursor.row, image_bottom);
+    return measureViewport(grid, above, cells.fg_rows, cells.activeBackgroundCells(), renderer.remux_cursor.row, image_bottom);
+}
+
+/// Keep margin content out of keyboard slide decisions. The published
+/// positions are still relative to the top of the actual drawable.
+fn measureViewport(
+    grid: Grid,
+    above: usize,
+    fg_rows: anytype,
+    bg_cells: []const [4]u8,
+    cursor_row: ?usize,
+    image_bottom: ?f32,
+) FrameRows {
+    const start = above * grid.columns;
+    var result = measure(grid, fg_rows[above..], bg_cells[start..], cursor_row, image_bottom);
+    const shift = @as(f32, @floatFromInt(above)) * grid.cell_height;
+    if (result.cursor_bottom > result.cursor_top) {
+        result.cursor_top += shift;
+        result.cursor_bottom += shift;
+    }
+    if (result.content_bottom > 0) result.content_bottom += shift;
+    return result;
 }
 
 /// The bottom of a Kitty image placement, or null when it starts at or below the surface's bottom edge or ends above
@@ -177,6 +200,22 @@ test "frame rows: the layout the embedder reads" {
     try testing.expectEqual(@as(usize, 4), @offsetOf(FrameRows, "cursor_bottom"));
     try testing.expectEqual(@as(usize, 8), @offsetOf(FrameRows, "content_bottom"));
     try testing.expectEqual(@as(usize, 12), @offsetOf(FrameRows, "version"));
+}
+
+test "frame rows: overscan only shifts viewport measurements into drawable coordinates" {
+    // Two rows above a four-row viewport. Text in both margins is decoration.
+    const margins = testRows(&.{ 0, 1, 6, 7 });
+    const empty = measureViewport(test_grid, 2, &margins, &blank_bg, null, null);
+    try testing.expectEqual(@as(f32, -1), empty.content_bottom);
+    try testing.expectEqual(@as(f32, -1), empty.cursor_top);
+
+    var bg = blank_bg;
+    bg[3 * 2] = .{ 10, 20, 30, 255 };
+    bg[6 * 2] = .{ 10, 20, 30, 255 };
+    const rows = measureViewport(test_grid, 2, &margins, &bg, 0, null);
+    try testing.expectEqual(@as(f32, 82), rows.content_bottom);
+    try testing.expectEqual(@as(f32, 42), rows.cursor_top);
+    try testing.expectEqual(@as(f32, 62), rows.cursor_bottom);
 }
 
 test "frame rows: nothing drawn, the cursor alone" {

@@ -1970,6 +1970,10 @@ GHOSTTY_API ghostty_terminal_surface_result_e
 ghostty_terminal_surface_set_visible(ghostty_terminal_surface_t, bool);
 GHOSTTY_API ghostty_terminal_surface_result_e
 ghostty_terminal_surface_set_focused(ghostty_terminal_surface_t, bool);
+// Extra rows in the host's drawing layer only. The surface size, mouse
+// coordinates, scroll range and terminal grid still describe the viewport.
+GHOSTTY_API ghostty_terminal_surface_result_e
+ghostty_terminal_surface_set_overscan(ghostty_terminal_surface_t, uint16_t above, uint16_t below);
 // Runtime dimensions must also be nonzero. Resize the platform view first and
 // pass its matching backing-pixel dimensions.
 GHOSTTY_API ghostty_terminal_surface_result_e ghostty_terminal_surface_set_size(

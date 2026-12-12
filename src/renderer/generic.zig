@@ -342,6 +342,8 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// `terminal_state` and `render_rows` before it takes that mutex, so
         /// a draw reads this to know the grid its cells hold.
         cells_grid: renderer.GridSize = .{},
+        /// Extra rows in the drawable. Published under the draw lock together with cells_grid.
+        remux_overscan: terminal.RenderState.Overscan = .{},
 
         /// See `renderer.Options.backend_sized_grid`.
         backend_sized_grid: bool,
@@ -1489,6 +1491,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 preedit: ?renderer.State.Preedit,
                 scrollbar: terminal.Scrollbar,
                 scroll_cell_offset: f64,
+                bands: terminal.RenderState.Overscan,
                 overlay_features: []const Overlay.Feature,
             };
 
@@ -1576,9 +1579,15 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 //
                 // Set the overscan request before every update: the state
                 // can be reset to empty (see max_terminal_state_frame_count).
-                self.terminal_state.overscan_request = .{
+                // Keep fixed slots for the margins, including missing rows at
+                // either end. One further row fills the fractional bottom edge.
+                const bands = state.remux_overscan;
+                self.terminal_state.overscan_request = if (bands.above != 0 or bands.below != 0) .{
+                    .above = bands.above,
+                    .below = bands.below + 1,
+                } else .{
                     .below = overscanBelow(
-                        self.terminal_state.overscan_request.below,
+                        @min(1, self.terminal_state.overscan_request.below),
                         scroll_cell_offset,
                         scrollbar.offset >= max_scroll_row,
                     ),
@@ -1589,7 +1598,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 );
                 self.render_rows = self.terminal_state.rows;
                 if (scroll_cell_offset > 0) {
-                    self.render_rows += self.terminal_state.overscan.below;
+                    self.render_rows += @min(1, self.terminal_state.overscan.below);
                     if (cursorInRowBelow(
                         &self.terminal_state,
                         state.terminal.screens.active,
@@ -1699,6 +1708,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     .preedit = preedit,
                     .scrollbar = scrollbar,
                     .scroll_cell_offset = scroll_cell_offset,
+                    .bands = bands,
                     .overlay_features = overlay_features,
                 };
             };
@@ -1794,6 +1804,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
                 // Build our GPU cells
                 self.rebuildCells(
+                    critical.bands,
                     critical.preedit,
                     renderer.cursorStyle(&self.terminal_state, .{
                         .preedit = critical.preedit != null,
@@ -2796,19 +2807,22 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// Dirty state on terminal state won't be reset by this.
         fn rebuildCells(
             self: *Self,
+            bands: terminal.RenderState.Overscan,
             preedit: ?renderer.State.Preedit,
             cursor_style_: ?renderer.CursorStyle,
             links: *const terminal.RenderState.CellSet,
         ) Allocator.Error!void {
             const state: *terminal.RenderState = &self.terminal_state;
 
+            const extra = bands.above + bands.below;
+            const drawn = std.math.add(terminal.size.CellCountInt, self.render_rows, extra) catch return error.OutOfMemory;
             const grid_size_diff =
-                self.cells.size.rows != self.render_rows or
+                self.cells.size.rows != drawn or
                 self.cells.size.columns != state.cols;
 
             if (grid_size_diff) {
                 var new_size = self.cells.size;
-                new_size.rows = self.render_rows;
+                new_size.rows = drawn;
                 new_size.columns = state.cols;
                 try self.cells.resize(self.alloc, new_size);
 
@@ -2816,9 +2830,10 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 // our background cells will be out of place.
                 self.uniforms.grid_size = .{ new_size.columns, new_size.rows };
             }
-            self.cells_grid = .{ .columns = state.cols, .rows = state.rows };
-
-            const rebuild = state.dirty == .full or grid_size_diff;
+            const rebuild = state.dirty == .full or grid_size_diff or !self.remux_overscan.eql(bands);
+            self.cells_grid = .{ .columns = state.cols, .rows = state.rows + extra };
+            self.remux_overscan = bands;
+            self.images.remux_top = bands.above;
             if (rebuild) {
                 // If we are doing a full rebuild, then we clear the entire cell buffer.
                 self.cells.reset();
@@ -2852,14 +2867,18 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             const row_selection = row_data.items(.selection);
             const row_highlights = row_data.items(.highlights);
 
-            // If our cell contents buffer is shorter than the screen viewport,
-            // we render the rows that fit, starting from the bottom. If instead
-            // the viewport is shorter than the cell contents buffer, we align
-            // the top of the viewport with the top of the contents buffer.
-            const row_len: usize = @min(
-                self.render_rows,
-                self.cells.size.rows,
-            );
+            // row_data has fixed viewport-relative slots. Unpopulated
+            // overscan entries may still contain old cells and must never be read.
+            const valid = state.rowDataRange();
+            const first = if (state.screen == .alternate) state.viewportStart() else valid.start;
+            const end = if (state.screen == .alternate) state.viewportStart() + state.rows else @min(valid.end, drawn);
+
+            // Everything below works in GPU row indices. Keep input, links,
+            // search and the reported cursor in canonical viewport coordinates.
+            self.remux_cursor = .of(state, preedit != null);
+            const logical_cursor = state.cursor.viewport;
+            defer state.cursor.viewport = logical_cursor;
+            if (state.cursor.viewport) |*cursor| cursor.y += bands.above;
 
             // Determine our x/y range for preedit. We don't want to render anything
             // here because we will render the preedit separately.
@@ -2887,12 +2906,12 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             } else null;
 
             for (
-                0..,
-                row_raws[0..row_len],
-                row_cells[0..row_len],
-                row_dirty[0..row_len],
-                row_selection[0..row_len],
-                row_highlights[0..row_len],
+                first..,
+                row_raws[first..end],
+                row_cells[first..end],
+                row_dirty[first..end],
+                row_selection[first..end],
+                row_highlights[first..end],
             ) |y_usize, row, *cells, *dirty, selection, *highlights| {
                 const y: terminal.size.CellCountInt = @intCast(y_usize);
 
@@ -2924,8 +2943,6 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     self.cells.clear(y);
                 };
             }
-
-            self.remux_cursor = .of(state, preedit != null);
 
             // Setup our cursor rendering information.
             cursor: {
@@ -3416,9 +3433,9 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 // an underline, in which case use a double underline to
                 // distinguish them.
                 const underline: terminal.Attribute.Underline = underline: {
-                    if (links.contains(.{
+                    if (y >= self.remux_overscan.above and links.contains(.{
                         .x = @intCast(x),
-                        .y = @intCast(y),
+                        .y = @intCast(y - self.remux_overscan.above),
                     })) {
                         break :underline if (style.flags.underline == .single)
                             .double

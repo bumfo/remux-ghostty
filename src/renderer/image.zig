@@ -22,6 +22,9 @@ pub const State = struct {
     /// need to be uploaded, pruned, etc.
     images: ImageMap,
 
+    /// Image placements are in terminal rows, the drawable can extend above them.
+    remux_top: terminal.size.CellCountInt = 0,
+
     /// The placements for the Kitty image protocol.
     kitty_placements: std.ArrayListUnmanaged(Placement),
 
@@ -147,7 +150,7 @@ pub const State = struct {
                 &.{.{
                     .grid_pos = .{
                         @as(f32, @floatFromInt(p.x)),
-                        @as(f32, @floatFromInt(p.y)),
+                        @as(f32, @floatFromInt(p.y)) + @as(f32, @floatFromInt(self.remux_top)),
                     },
 
                     .cell_offset = .{
