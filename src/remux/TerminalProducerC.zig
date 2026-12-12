@@ -35,6 +35,7 @@ pub const Producer = struct {
     /// poisoned producer rejects further feeds and resizes; its terminal
     /// stays valid for display until the host replaces the producer.
     poisoned: bool = false,
+    history_copy: bool = false,
 
     fn init(
         alloc: std.mem.Allocator,
@@ -134,6 +135,15 @@ pub const Producer = struct {
         cell_height_px: u32,
     ) Result {
         if (self.poisoned) return .semantic_failure;
+        // PageList shrinks columns after growing the active area. Its live
+        // cursor policy can then reserve the height delta below the cursor
+        // a second time. Reflow the offline reader at its current height
+        // first. Both steps run under the same lock, with no PTY callbacks.
+        const t = &self.terminal.terminal;
+        if (self.history_copy and columns < t.cols and rows > t.rows) {
+            const resized = self.resizeLocked(columns, t.rows, cell_width_px, cell_height_px);
+            if (resized != .ok) return resized;
+        }
         self.stream.handler.resize(.{
             .cols = columns,
             .rows = rows,
@@ -234,6 +244,7 @@ pub export fn ghostty_terminal_producer_clone_history(
     terminal.width_px = original.width_px;
     terminal.height_px = original.height_px;
     // There is no remote shell to redraw the last prompt after reflow.
+    copy.history_copy = true;
     terminal.flags.shell_redraws_prompt = .false;
     terminal.modes.set(.cursor_visible, original.modes.get(.cursor_visible));
     const scroll = original.screens.active.pages.scrollbar();
@@ -937,28 +948,28 @@ test "terminal producer clones primary history for independent reflow" {
     defer source.deinit();
     try testing.expectEqual(Result.ok, source.feed("first\r\n\x1b[31mABCDEFGHIJKL\x1b[0m\r\nsecond\r\nthird\r\nfourth"));
     const original = &source.terminal.terminal;
+    var palette = original.colors.palette.current;
+    palette[1] = .{ .r = 12, .g = 13, .b = 14 };
+    try original.colors.palette.changeDefault(testing.allocator, palette);
+    original.colors.palette.set(2, .{ .r = 91, .g = 92, .b = 93 });
     original.scrollViewport(.{ .row = 1 });
     var copy: ?*Producer = null;
     try testing.expectEqual(Result.ok, ghostty_terminal_producer_clone_history(source.terminal, &copy));
     defer copy.?.deinit();
     const clone = &copy.?.terminal.terminal;
+    try testing.expectEqual(original.colors.palette.current, clone.colors.palette.current);
+    try testing.expect(original.colors.palette.original != clone.colors.palette.original);
     try testing.expectEqual(1, clone.screens.active.pages.scrollbar().offset);
     try testing.expectEqual(Result.ok, copy.?.resize(16, 3, 8, 16));
     const row = clone.screens.active.pages.getTopLeft(.viewport);
     try testing.expectEqual(@as(u21, 'A'), row.cells(.all)[0].codepoint());
     try testing.expectEqual(@as(u21, 'L'), row.cells(.all)[11].codepoint());
     try testing.expect(row.cells(.all)[11].style_id != 0);
-    var palette = original.colors.palette.current;
-    palette[1] = .{ .r = 12, .g = 13, .b = 14 };
-    try original.colors.palette.changeDefault(testing.allocator, palette);
-    original.colors.palette.set(2, .{ .r = 91, .g = 92, .b = 93 });
     try testing.expectEqual(@as(u21, 's'), row.down(1).?.cells(.all)[0].codepoint());
     try testing.expectEqual(Result.ok, copy.?.resize(8, 3, 8, 16));
     try testing.expect(clone.screens.active.pages.getTopLeft(.viewport).rowAndCell().row.wrap);
     try testing.expectEqual(8, original.cols);
     try testing.expectEqual(1, original.screens.active.pages.scrollbar().offset);
-    try testing.expectEqual(original.colors.palette.current, clone.colors.palette.current);
-    try testing.expect(original.colors.palette.original != clone.colors.palette.original);
     try testing.expectEqual(Result.ok, source.feed("\x1b[?1049hprivate"));
     var hidden: ?*Producer = null;
     try testing.expectEqual(Result.invalid_input, ghostty_terminal_producer_clone_history(source.terminal, &hidden));
@@ -986,4 +997,21 @@ test "terminal producer maps an offline viewport after trimming and rewrap" {
     try testing.expectEqual(4, b.terminal.terminal.screens.active.pages.scrollbar().offset);
     try testing.expectEqual(Result.ok, b.feed("\x1b[?1049h"));
     try testing.expect(!ghostty_terminal_find_history_row(a.terminal, b.terminal, &row));
+}
+
+test "terminal producer offline round trip preserves active rows" {
+    const testing = std.testing;
+    const source = try Producer.init(testing.allocator, .{ .columns = 83, .rows = 44, .max_scrollback = 1024 * 1024 });
+    defer source.deinit();
+    for (0..179) |_| try testing.expectEqual(Result.ok, source.feed("colored\r\n"));
+    try testing.expectEqual(Result.ok, source.feed("last"));
+    source.terminal.terminal.scrollViewport(.{ .row = 8 });
+    var copy: ?*Producer = null;
+    try testing.expectEqual(Result.ok, ghostty_terminal_producer_clone_history(source.terminal, &copy));
+    defer copy.?.deinit();
+    try testing.expectEqual(Result.ok, copy.?.resize(120, 32, 8, 16));
+    try testing.expectEqual(Result.ok, copy.?.resize(83, 44, 8, 16));
+    const scroll = copy.?.terminal.terminal.screens.active.pages.scrollbar();
+    try testing.expectEqual(180, scroll.total);
+    try testing.expectEqual(8, scroll.offset);
 }
