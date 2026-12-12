@@ -220,7 +220,17 @@ pub export fn ghostty_terminal_producer_clone_history(
     };
     terminal.screens.active.deinit();
     terminal.screens.active.* = screen;
-    terminal.colors = original.colors;
+    // A non-default palette owns its original colors. The copy and the
+    // control client can be destroyed in either order.
+    terminal.colors.palette.changeDefault(shared.alloc, original.colors.palette.original.*) catch {
+        copy.deinit();
+        return .out_of_memory;
+    };
+    terminal.colors.palette.current = original.colors.palette.current;
+    terminal.colors.palette.mask = original.colors.palette.mask;
+    terminal.colors.background = original.colors.background;
+    terminal.colors.foreground = original.colors.foreground;
+    terminal.colors.cursor = original.colors.cursor;
     terminal.width_px = original.width_px;
     terminal.height_px = original.height_px;
     // There is no remote shell to redraw the last prompt after reflow.
@@ -938,11 +948,17 @@ test "terminal producer clones primary history for independent reflow" {
     try testing.expectEqual(@as(u21, 'A'), row.cells(.all)[0].codepoint());
     try testing.expectEqual(@as(u21, 'L'), row.cells(.all)[11].codepoint());
     try testing.expect(row.cells(.all)[11].style_id != 0);
+    var palette = original.colors.palette.current;
+    palette[1] = .{ .r = 12, .g = 13, .b = 14 };
+    try original.colors.palette.changeDefault(testing.allocator, palette);
+    original.colors.palette.set(2, .{ .r = 91, .g = 92, .b = 93 });
     try testing.expectEqual(@as(u21, 's'), row.down(1).?.cells(.all)[0].codepoint());
     try testing.expectEqual(Result.ok, copy.?.resize(8, 3, 8, 16));
     try testing.expect(clone.screens.active.pages.getTopLeft(.viewport).rowAndCell().row.wrap);
     try testing.expectEqual(8, original.cols);
     try testing.expectEqual(1, original.screens.active.pages.scrollbar().offset);
+    try testing.expectEqual(original.colors.palette.current, clone.colors.palette.current);
+    try testing.expect(original.colors.palette.original != clone.colors.palette.original);
     try testing.expectEqual(Result.ok, source.feed("\x1b[?1049hprivate"));
     var hidden: ?*Producer = null;
     try testing.expectEqual(Result.invalid_input, ghostty_terminal_producer_clone_history(source.terminal, &hidden));
